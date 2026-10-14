@@ -1,0 +1,229 @@
+//@version=5
+// Pirulito - puntaje compuesto multi-factor (0 a 100)
+// Pegar en Pine Editor -> Save -> Add to chart. Usar en grafico diario (1D).
+// No es asesoramiento financiero.
+
+indicator("Pirulito", shorttitle="Pirulito", overlay=false, precision=1)
+
+// ---------------- Entradas ----------------
+
+grpP = "Periodos"
+smaFastLen = input.int(50, "SMA rapida", minval=2, group=grpP)
+smaSlowLen = input.int(200, "SMA lenta", minval=5, group=grpP)
+rsiLen = input.int(14, "RSI", minval=2, group=grpP)
+macdFast = input.int(12, "MACD rapida", minval=2, group=grpP)
+macdSlow = input.int(26, "MACD lenta", minval=3, group=grpP)
+macdSig = input.int(9, "MACD senal", minval=2, group=grpP)
+atrLen = input.int(14, "ATR", minval=2, group=grpP)
+momWindow = input.int(252, "Ventana momentum", minval=30, group=grpP)
+momSkip = input.int(21, "Salto momentum", minval=0, group=grpP)
+volWindow = input.int(252, "Ventana volatilidad", minval=30, group=grpP)
+highWindow = input.int(252, "Ventana maximos", minval=30, group=grpP)
+volShort = input.int(20, "Volumen corto", minval=2, group=grpP)
+volBase = input.int(60, "Volumen base", minval=5, group=grpP)
+qualityLen = input.int(120, "Ventana regresion", minval=20, group=grpP)
+
+grpW = "Pesos"
+wTrend = input.float(0.20, "Tendencia", minval=0, step=0.01, group=grpW)
+wMomentum = input.float(0.18, "Momentum", minval=0, step=0.01, group=grpW)
+wMacd = input.float(0.11, "MACD", minval=0, step=0.01, group=grpW)
+wRsi = input.float(0.09, "RSI", minval=0, step=0.01, group=grpW)
+wSharpe = input.float(0.14, "Ajustado a riesgo", minval=0, step=0.01, group=grpW)
+wHigh = input.float(0.10, "Cerca de maximos", minval=0, step=0.01, group=grpW)
+wVolume = input.float(0.05, "Volumen", minval=0, step=0.01, group=grpW)
+wQuality = input.float(0.06, "Calidad de tendencia", minval=0, step=0.01, group=grpW)
+
+grpR = "Riesgo y umbrales"
+riskFree = input.float(0.04, "Tasa libre de riesgo", step=0.005, group=grpR)
+maxVol = input.float(0.75, "Volatilidad anual maxima", step=0.05, group=grpR)
+maxDrawdown = input.float(0.35, "Caida maxima desde maximos", step=0.05, group=grpR)
+thStrongBuy = input.float(0.35, "Umbral compra fuerte", step=0.05, group=grpR)
+thBuy = input.float(0.15, "Umbral compra", step=0.05, group=grpR)
+thReduce = input.float(-0.15, "Umbral reducir", step=0.05, group=grpR)
+thSell = input.float(-0.35, "Umbral venta", step=0.05, group=grpR)
+atrStopMult = input.float(2.5, "Multiplo de ATR para el stop", minval=0.5, step=0.1, group=grpR)
+
+grpD = "Visualizacion"
+showTable = input.bool(true, "Mostrar tabla de senales", group=grpD)
+showRisk = input.bool(true, "Aplicar controles de riesgo", group=grpD)
+
+// ---------------- Utilidades ----------------
+
+squash(float x, float scale) =>
+    float z = math.max(math.min(x / scale, 10.0), -10.0)
+    float e = math.exp(2.0 * z)
+    (e - 1.0) / (e + 1.0)
+
+clampv(float x, float lo, float hi) =>
+    math.max(lo, math.min(hi, x))
+
+// ---------------- Indicadores ----------------
+
+float smaFast = ta.sma(close, smaFastLen)
+float smaSlow = ta.sma(close, smaSlowLen)
+float rsiVal = ta.rsi(close, rsiLen)
+
+[macdLine, signalLine, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+float atrVal = ta.atr(atrLen)
+
+float dailyRet = close / close[1] - 1.0
+float annReturn = ta.sma(dailyRet, volWindow) * 252.0
+float annVol = ta.stdev(dailyRet, volWindow) * math.sqrt(252.0)
+float sharpeVal = annVol > 0 ? (annReturn - riskFree) / annVol : na
+
+float high52 = ta.highest(close, highWindow)
+float low52 = ta.lowest(close, highWindow)
+
+float volShortAvg = ta.sma(volume, volShort)
+float volBaseAvg = ta.sma(volume, volBase)
+float relVolume = volBaseAvg > 0 ? volShortAvg / volBaseAvg : na
+float priceChange = close / close[volShort] - 1.0
+
+float logClose = math.log(close)
+float regNow = ta.linreg(logClose, qualityLen, 0)
+float regPrev = ta.linreg(logClose, qualityLen, 1)
+float slopeAnn = (regNow - regPrev) * 252.0
+float corrVal = ta.correlation(logClose, float(bar_index), qualityLen)
+float r2 = na(corrVal) ? na : corrVal * corrVal
+
+// ---------------- Senales (cada una entre -1 y +1) ----------------
+
+bool trendOk = not na(smaFast) and not na(smaSlow) and smaFast > 0 and smaSlow > 0
+float sTrend = na
+if trendOk
+    sTrend := 0.45 * squash((smaFast - smaSlow) / smaSlow, 0.06) + 0.35 * squash((close - smaSlow) / smaSlow, 0.10) + 0.20 * squash((close - smaFast) / smaFast, 0.05)
+
+float sMomentum = na
+if bar_index > momWindow and close[momWindow] > 0
+    sMomentum := squash(close[momSkip] / close[momWindow] - 1.0, 0.25)
+
+float sMacd = na
+if not na(macdHist) and close > 0
+    float macdLevel = squash(macdHist / close, 0.01)
+    sMacd := macdLevel
+    if not na(macdHist[5])
+        float macdSlope = squash((macdHist - macdHist[5]) / (5.0 * close), 0.002)
+        sMacd := 0.6 * macdLevel + 0.4 * macdSlope
+
+float sRsi = na
+if not na(rsiVal)
+    sRsi := clampv(1.0 - math.abs(rsiVal - 60.0) / 20.0, -1.0, 1.0)
+
+float sSharpe = na
+if not na(sharpeVal)
+    sSharpe := squash(sharpeVal, 1.0)
+
+float sHigh = na
+if not na(high52) and not na(low52) and high52 > 0 and high52 != low52
+    float dropHigh = (high52 - close) / high52
+    sHigh := 0.5 * (2.0 * ((close - low52) / (high52 - low52)) - 1.0) + 0.5 * clampv(1.0 - dropHigh / 0.20, -1.0, 1.0)
+
+float sVolume = na
+if not na(relVolume) and not na(priceChange)
+    sVolume := squash(relVolume - 1.0, 0.4) * clampv(priceChange / 0.05, -1.0, 1.0)
+
+float sQuality = na
+if not na(r2) and not na(slopeAnn)
+    sQuality := squash(slopeAnn, 0.20) * r2
+
+// ---------------- Puntaje compuesto ----------------
+
+contrib(float value, float weight) =>
+    na(value) ? 0.0 : value * weight
+
+usedWeight(float value, float weight) =>
+    na(value) ? 0.0 : weight
+
+float weighted = contrib(sTrend, wTrend) + contrib(sMomentum, wMomentum) + contrib(sMacd, wMacd) + contrib(sRsi, wRsi) + contrib(sSharpe, wSharpe) + contrib(sHigh, wHigh) + contrib(sVolume, wVolume) + contrib(sQuality, wQuality)
+float totalW = usedWeight(sTrend, wTrend) + usedWeight(sMomentum, wMomentum) + usedWeight(sMacd, wMacd) + usedWeight(sRsi, wRsi) + usedWeight(sSharpe, wSharpe) + usedWeight(sHigh, wHigh) + usedWeight(sVolume, wVolume) + usedWeight(sQuality, wQuality)
+float allW = wTrend + wMomentum + wMacd + wRsi + wSharpe + wHigh + wVolume + wQuality
+
+float score = totalW > 0 ? clampv(weighted / totalW, -1.0, 1.0) : na
+float score100 = na(score) ? na : (score + 1.0) * 50.0
+float coverage = allW > 0 ? totalW / allW : 0.0
+
+// ---------------- Controles de riesgo ----------------
+
+float currentDD = not na(high52) and high52 > 0 ? math.max(0.0, (high52 - close) / high52) : na
+
+bool volBreach = showRisk and not na(annVol) and annVol > maxVol
+bool ddBreach = showRisk and not na(currentDD) and currentDD > maxDrawdown
+int penalties = (volBreach ? 1 : 0) + (ddBreach ? 1 : 0)
+
+int rawRank = 2
+if not na(score)
+    rawRank := score >= thStrongBuy ? 0 : score >= thBuy ? 1 : score <= thSell ? 4 : score <= thReduce ? 3 : 2
+int verdictRank = math.min(rawRank + penalties, 4)
+
+verdictText(int r) =>
+    r == 0 ? "COMPRA FUERTE" : r == 1 ? "COMPRA" : r == 2 ? "MANTENER" : r == 3 ? "REDUCIR" : "VENTA"
+
+verdictColor(int r) =>
+    r == 0 ? color.green : r == 1 ? color.lime : r == 2 ? color.gray : r == 3 ? color.orange : color.red
+
+// ---------------- Graficos ----------------
+// Las bandas usan los umbrales por defecto (compra 57.5, fuerte 67.5,
+// reducir 42.5, venta 32.5).
+
+plot(score100, "Puntaje", color=verdictColor(verdictRank), linewidth=2)
+
+hline(50, "Neutral", color=color.gray, linestyle=hline.style_dotted)
+buyLine = hline(57.5, "Compra", color=color.new(color.green, 60), linestyle=hline.style_dashed)
+strongBuyLine = hline(67.5, "Compra fuerte", color=color.new(color.green, 30), linestyle=hline.style_dashed)
+reduceLine = hline(42.5, "Reducir", color=color.new(color.red, 60), linestyle=hline.style_dashed)
+sellLine = hline(32.5, "Venta", color=color.new(color.red, 30), linestyle=hline.style_dashed)
+fill(buyLine, strongBuyLine, color=color.new(color.green, 92))
+fill(reduceLine, sellLine, color=color.new(color.red, 92))
+
+// ---------------- Tabla ----------------
+
+fmtSignal(float value) =>
+    na(value) ? "n/d" : (value >= 0 ? "+" : "") + str.tostring(value, "0.00")
+
+addRow(table tbl, int row, string label, float value, float weight) =>
+    table.cell(tbl, 0, row, label, text_color=color.white)
+    table.cell(tbl, 1, row, fmtSignal(value), text_color=na(value) ? color.gray : value >= 0 ? color.green : color.red)
+    table.cell(tbl, 2, row, str.tostring(weight, "0.00"), text_color=color.gray)
+    table.cell(tbl, 3, row, na(value) ? "-" : fmtSignal(value * weight), text_color=color.white)
+
+float stopPrice = na(atrVal) ? na : close - atrStopMult * atrVal
+
+var table infoTable = table.new(position.top_right, 4, 12, bgcolor=color.new(color.black, 20), border_width=1)
+
+if showTable and barstate.islast
+    table.cell(infoTable, 0, 0, "Pirulito", bgcolor=color.blue, text_color=color.white)
+    table.cell(infoTable, 1, 0, na(score100) ? "n/d" : str.tostring(score100, "0.0") + "/100", bgcolor=color.blue, text_color=color.white)
+    table.cell(infoTable, 2, 0, verdictText(verdictRank), bgcolor=verdictColor(verdictRank), text_color=color.white)
+    table.cell(infoTable, 3, 0, "cob " + str.tostring(coverage * 100, "0") + "%", bgcolor=color.blue, text_color=color.white)
+    table.cell(infoTable, 0, 1, "Senal", text_color=color.gray)
+    table.cell(infoTable, 1, 1, "Valor", text_color=color.gray)
+    table.cell(infoTable, 2, 1, "Peso", text_color=color.gray)
+    table.cell(infoTable, 3, 1, "Aporte", text_color=color.gray)
+    addRow(infoTable, 2, "Tendencia", sTrend, wTrend)
+    addRow(infoTable, 3, "Momentum", sMomentum, wMomentum)
+    addRow(infoTable, 4, "MACD", sMacd, wMacd)
+    addRow(infoTable, 5, "RSI", sRsi, wRsi)
+    addRow(infoTable, 6, "Sharpe", sSharpe, wSharpe)
+    addRow(infoTable, 7, "Cerca max.", sHigh, wHigh)
+    addRow(infoTable, 8, "Volumen", sVolume, wVolume)
+    addRow(infoTable, 9, "Calidad", sQuality, wQuality)
+    table.cell(infoTable, 0, 10, "Vol. anual", text_color=color.white)
+    table.cell(infoTable, 1, 10, na(annVol) ? "n/d" : str.tostring(annVol * 100, "0.0") + "%", text_color=volBreach ? color.red : color.gray)
+    table.cell(infoTable, 2, 10, "Caida", text_color=color.white)
+    table.cell(infoTable, 3, 10, na(currentDD) ? "n/d" : "-" + str.tostring(currentDD * 100, "0.0") + "%", text_color=ddBreach ? color.red : color.gray)
+    table.cell(infoTable, 0, 11, "Stop (ATR)", text_color=color.white)
+    table.cell(infoTable, 1, 11, na(stopPrice) ? "n/d" : str.tostring(stopPrice, "0.00"), text_color=color.gray)
+    table.cell(infoTable, 2, 11, "Riesgo", text_color=color.white)
+    table.cell(infoTable, 3, 11, penalties > 0 ? "rebajado" : "ok", text_color=penalties > 0 ? color.orange : color.gray)
+
+// ---------------- Alertas ----------------
+
+bool enteredBuy = verdictRank <= 1 and verdictRank[1] > 1
+bool enteredStrong = verdictRank == 0 and verdictRank[1] != 0
+bool exitedBuy = verdictRank > 1 and verdictRank[1] <= 1
+bool enteredSell = verdictRank >= 3 and verdictRank[1] < 3
+
+alertcondition(enteredBuy, "Entra en zona de compra", "Pirulito: entro en zona de COMPRA")
+alertcondition(enteredStrong, "Compra fuerte", "Pirulito: paso a COMPRA FUERTE")
+alertcondition(exitedBuy, "Sale de zona de compra", "Pirulito: salio de la zona de compra")
+alertcondition(enteredSell, "Zona de venta", "Pirulito: entro en zona de VENTA o REDUCIR")
