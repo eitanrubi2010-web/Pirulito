@@ -122,12 +122,13 @@ def scene_frame(A, sc, lt, level):
     fd.rectangle((48, PH - 120, 56, PH - 52), fill=col)
     lf = font(F_BLACK, 50)
     fd.text((76, PH - 86), A[who]["label"], font=lf, fill=WHITE, anchor="lm")
-    if who == "A":
+    if who == "A" or level > 0:
         # barras de audio que siguen la voz
         bx = 76 + fd.textlength(A[who]["label"], font=lf) + 30
         for i, k in enumerate((0.55, 1.0, 0.75, 0.9, 0.5)):
             h = 8 + int(52 * level * k * (0.75 + 0.25 * np.sin(lt * 17 + i * 1.9)))
-            fd.rounded_rectangle((bx + i * 16, PH - 86 - h // 2, bx + i * 16 + 9, PH - 86 + h // 2), 4, fill=YELLOW)
+            fd.rounded_rectangle((bx + i * 16, PH - 86 - h // 2, bx + i * 16 + 9, PH - 86 + h // 2), 4, fill=col)
+    if who == "A":
         ai_badge(fd, 40, 36)
 
     a = ease(lt / 0.35)
@@ -144,7 +145,7 @@ def scene_frame(A, sc, lt, level):
 
     ty = py + PH + 66
     d.text((px + 8, ty), "PREGUNTA" if who == "Q" else "SENNA", font=font(F_SEMI, 30), fill=col, anchor="lm")
-    if who == "Q":
+    if "sents" not in sc:
         fnt = font(F_BOLD, 56)
         n = int(max(0.0, lt - 0.4) * TYPE_CPS)
         y, rem = ty + 50, n
